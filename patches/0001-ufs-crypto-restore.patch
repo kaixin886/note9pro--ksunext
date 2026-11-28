@@ -1,0 +1,57 @@
+diff --git a/drivers/scsi/ufs/Makefile b/drivers/scsi/ufs/Makefile
+index 7084ae4b5..04b6e7d24 100644
+--- a/drivers/scsi/ufs/Makefile
++++ b/drivers/scsi/ufs/Makefile
+@@ -6,6 +6,8 @@ obj-$(CONFIG_SCSI_UFS_QCOM) += ufs-qcom.o
+ obj-$(CONFIG_SCSI_UFS_QCOM_ICE) += ufs-qcom-ice.o
+ obj-$(CONFIG_SCSI_UFSHCD) += ufshcd-core.o
+ ufshcd-core-objs := ufshcd.o ufs-sysfs.o
++obj-$(CONFIG_SCSI_UFS_CRYPTO) += ufshcd-crypto.o
++obj-$(CONFIG_SCSI_UFS_CRYPTO_QTI) += ufshcd-crypto-qti.o
+ obj-$(CONFIG_SCSI_UFSHCD_PCI) += ufshcd-pci.o
+ obj-$(CONFIG_SCSI_UFSHCD_PLATFORM) += ufshcd-pltfrm.o
+ obj-$(CONFIG_SCSI_UFS_TEST) += ufs_test.o
+diff --git a/drivers/scsi/ufs/ufshcd.c b/drivers/scsi/ufs/ufshcd.c
+index 5aceaa187..ba837c80f 100755
+--- a/drivers/scsi/ufs/ufshcd.c
++++ b/drivers/scsi/ufs/ufshcd.c
+@@ -6300,6 +6300,8 @@ static int ufshcd_slave_configure(struct scsi_device *sdev)
+ 	sdev->autosuspend_delay = UFSHCD_AUTO_SUSPEND_DELAY_MS;
+ 	sdev->use_rpm_auto = 1;
+ 
++	ufshcd_crypto_setup_rq_keyslot_manager(hba, q);
++
+ 	return 0;
+ }
+ 
+@@ -10464,6 +10466,10 @@ static int ufshcd_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ 		req_link_state = UIC_LINK_OFF_STATE;
+ 	}
+ 
++	ret = ufshcd_crypto_suspend(hba, pm_op);
++	if (ret)
++		goto out;
++
+ 	/*
+ 	 * If we can't transition into any of the low power modes
+ 	 * just gate the clocks.
+diff --git a/drivers/scsi/ufs/ufshcd.h b/drivers/scsi/ufs/ufshcd.h
+index 8e38c592a..5df839e1f 100755
+--- a/drivers/scsi/ufs/ufshcd.h
++++ b/drivers/scsi/ufs/ufshcd.h
+@@ -1123,6 +1123,15 @@ struct ufs_hba {
+ 
+ 	struct ufs_desc_size desc_size;
+ 	atomic_t scsi_block_reqs_cnt;
++
++#ifdef CONFIG_SCSI_UFS_CRYPTO
++	/* crypto */
++	union ufs_crypto_capabilities crypto_capabilities;
++	union ufs_crypto_cap_entry *crypto_cap_array;
++	u32 crypto_cfg_register;
++	struct keyslot_manager *ksm;
++#endif /* CONFIG_SCSI_UFS_CRYPTO */
++
+ 	bool restore_needed;
+ 
+ 	bool phy_init_g4;

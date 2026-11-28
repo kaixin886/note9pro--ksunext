@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# gauguin (Redmi Note 9 Pro 5G, SM7225/lito) KernelSU-Next kernel
+# builder for CI.
+#
+# This is a "slim" repository: it carries no kernel sources. The build
+# downloads three commit-pinned tarballs, assembles the tree, compiles
+# and packages:
+#
+#   1. Xiaomi gauguin-r-oss kernel source (4.19.113, the exact source
+#      of the stock MIUI V14.0.2.0.SJSCNXM kernel)
+#   2. patches/0001-ufs-crypto-restore.patch
+#      Xiaomi's drop has its UFS inline-crypto support stripped (hba
+#      struct fields, Makefile objects and two call sites removed)
+#      while lito_defconfig enables it; this patch restores the
+#      missing pieces so the tree builds as configured.
+#   3. KernelSU-Next (legacy branch) vendored into drivers/kernelsu,
+#      with kernel/include/uapi (a symlink in the KSU repo) replaced
+#      by a real copy of the repo-root uapi/ headers.
+#   4. patches/0002-ksunext-integration.patch
+#      Manual-hook integration points: drivers/{Makefile,Kconfig},
+#      fs/{exec,open,stat,read_write}.c, drivers/input/input.c,
+#      kernel/reboot.c. KSU Kconfig symbols are enabled below via
+#      scripts/config, not by patching the defconfig.
+#
+# Defconfig choice: vendor/lito_defconfig. The device-specific
+# vendor/gauguin_user_defconfig was evaluated and rejected: it leaves
+# CONFIG_SCSI_UFS_CRYPTO unset (its Kconfig has no default y), which
+# would silently drop the UFS crypto support the stock kernel ships.
+# lito_defconfig enables BLK_INLINE_ENCRYPTION, SCSI_UFS_CRYPTO and
+# SCSI_UFS_CRYPTO_QTI; CONFIG_LOCALVERSION is set to "-perf" below so
+# the release string matches stock (4.19.113-perf).
+#
+# Outputs land in ./out :
+#   gauguin-ksunext-ak3.zip  AnyKernel3 package: the kernel Image
+#                            only. AK3 repacks the device's stock
+#                            boot, reusing the stock ramdisk and dtb
+#                            (this source drop ships no gauguin dts,
+#                            hence no new dtb can or should be made).
+#   Image                    raw kernel image (uncompressed; the
+#                            defconfig sets
+#                            CONFIG_BUILD_ARM64_UNCOMPRESSED_KERNEL)
+#   .config                  configuration used for the build
+#   utsrelease.txt           kernel release string (4.19.113-perf)
+#   SHA256SUMS               checksums
+set -euo pipefail
+
+ROOT="$(pwd)"
+OUT="$ROOT/out"
+# Keep the work tree outside this git checkout when possible: the
+# kernel's scripts/setlocalversion probes parent directories for a
+# .git and would otherwise decorate the release string with the CI
+# repo's SCM state.
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  WORK="$RUNNER_TEMP/note9pro-ksunext-work"
+else
+  WORK="$ROOT/work"
+fi
+mkdir -p "$OUT" "$WORK"
+
+# ------------------------------------------------------- pinned sources
+XIAOMI_SHA="f205e61e363a47c2fd794556f6281a3008f8bedc"
+XIAOMI_URL="https://github.com/MiCode/Xiaomi_Kernel_OpenSource/archive/${XIAOMI_SHA}.tar.gz"
+KSU_SHA="e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a"
+KSU_URL="https://github.com/KernelSU-Next/KernelSU-Next/archive/${KSU_SHA}.tar.gz"
+AK3_SHA="41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
+AK3_URL="https://github.com/osm0sis/AnyKernel3/archive/${AK3_SHA}.tar.gz"
+
+DEFCONFIG="vendor/lito_defconfig"
+CLANG_BRANCH="android-12.0.0_r1"   # Android 12 prebuilts release tag
+CLANG_WANT="clang-r416183b"        # Clang 12.0.5, period-correct for 4.19
+ZYCLANG_URL="https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz"
+# KernelSU-Next legacy tip e5f5ec99 counts 3038 commits, so a genuine
+# checkout reports KSU_VERSION = 30000 + 3038 + 289 = 33327. The KSU
+# sources arrive as a tarball (no .git for Kbuild to count), so pin
+# the same number explicitly.
+KSU_VERSION_OVERRIDE="33327"
+UTSRELEASE_WANT="4.19.113-perf"
+
+step() { echo; echo "===== $* ====="; }
+
+# ------------------------------------------------------------------ deps
+step "install host dependencies"
+sudo apt-get update -qq
+sudo apt-get install -y -qq --no-install-recommends \
+  bc bison flex libssl-dev libelf-dev libdw-dev dwarves \
+  zip unzip python3 git curl wget xz-utils zstd patch \
+  build-essential gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+# ------------------------------------------------------------- fetch tree
+step "download pinned tarballs"
+curl -fL -o "$WORK/xiaomi.tar.gz" "$XIAOMI_URL"
+curl -fL -o "$WORK/ksu.tar.gz" "$KSU_URL"
+curl -fL -o "$WORK/ak3.tar.gz" "$AK3_URL"
+
+KSRC="$WORK/kernel-src"
+KSUSRC="$WORK/ksu-src"
+mkdir -p "$KSRC" "$KSUSRC"
+tar -xzf "$WORK/xiaomi.tar.gz" -C "$KSRC" --strip-components=1
+tar -xzf "$WORK/ksu.tar.gz" -C "$KSUSRC" --strip-components=1
+
+step "apply patches/0001 (restore UFS inline crypto)"
+( cd "$KSRC" && patch -p1 < "$ROOT/patches/0001-ufs-crypto-restore.patch" )
+
+step "vendor KernelSU-Next into drivers/kernelsu"
+cp -a "$KSUSRC/kernel" "$KSRC/drivers/kernelsu"
+# kernel/include/uapi is a symlink to the repo-root uapi/ directory;
+# replace it with a real copy so the vendored tree is self-contained.
+rm "$KSRC/drivers/kernelsu/include/uapi"
+cp -a "$KSUSRC/uapi" "$KSRC/drivers/kernelsu/include/uapi"
+
+step "apply patches/0002 (KernelSU manual-hook integration)"
+( cd "$KSRC" && patch -p1 < "$ROOT/patches/0002-ksunext-integration.patch" )
+
+# An empty .scmversion makes scripts/setlocalversion report no SCM
+# version at all, keeping the release string exactly
+# "4.19.113-perf" regardless of the surrounding checkout state.
+: > "$KSRC/.scmversion"
+
+# ------------------------------------------------------------------ clang
+step "fetch AOSP clang ($CLANG_WANT, branch $CLANG_BRANCH)"
+TOOLBIN="$WORK/toolchain/bin"
+mkdir -p "$TOOLBIN"
+CLANG_HOME=""
+if git clone --depth 1 --filter=blob:none --sparse --branch "$CLANG_BRANCH" \
+      https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+      "$WORK/clang-prebuilts" 2>"$WORK/clang-clone.log"; then
+  git -C "$WORK/clang-prebuilts" sparse-checkout set "$CLANG_WANT" || true
+  if [ -x "$WORK/clang-prebuilts/$CLANG_WANT/bin/clang" ]; then
+    CLANG_HOME="$WORK/clang-prebuilts/$CLANG_WANT"
+  fi
+else
+  echo "googlesource sparse clone failed, see work/clang-clone.log"
+fi
+
+if [ -z "$CLANG_HOME" ]; then
+  step "fallback: ZyCromerZ Clang 14"
+  mkdir -p "$WORK/zyclang"
+  curl -sL "$ZYCLANG_URL" | tar -xz -C "$WORK/zyclang"
+  ZBIN="$(find "$WORK/zyclang" -maxdepth 3 -name clang -type f -path "*/bin/*" | head -1 || true)"
+  if [ -n "$ZBIN" ]; then
+    CLANG_HOME="$(dirname "$(dirname "$ZBIN")")"
+  fi
+fi
+
+if [ -z "$CLANG_HOME" ] || [ ! -x "$CLANG_HOME/bin/clang" ]; then
+  echo "ERROR: no usable clang toolchain" >&2
+  exit 1
+fi
+# AOSP clang ships `clang` as a wrapper that execs a sibling
+# `clang-real`; link the whole bin directory so every sibling stays
+# resolvable.
+for f in "$CLANG_HOME/bin/"*; do
+  [ -e "$f" ] && ln -sf "$f" "$TOOLBIN/$(basename "$f")"
+done
+export PATH="$TOOLBIN:$PATH"
+clang --version | head -2
+
+# ------------------------------------------------------------------ build
+# HOSTCFLAGS is appended to KBUILD_HOSTCFLAGS by the top Makefile;
+# -fcommon works around the duplicate yylloc definition in this
+# tree's old scripts/dtc, which modern host GCC (>= 10, -fno-common
+# by default) refuses to link.
+# Passing CC on the command line also bypasses the tree's Python-2
+# scripts/gcc-wrapper.py, which the top Makefile would otherwise
+# wrap around the compiler.
+MAKE_ARGS=(
+  ARCH=arm64
+  CC=clang
+  HOSTCC=gcc
+  HOSTCFLAGS="-fcommon"
+  CLANG_TRIPLE=aarch64-linux-gnu-
+  CROSS_COMPILE=aarch64-linux-gnu-
+  CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+  LD=ld.lld
+  AR=llvm-ar
+  NM=llvm-nm
+  OBJCOPY=llvm-objcopy
+  OBJDUMP=llvm-objdump
+  STRIP=llvm-strip
+  KSU_VERSION_OVERRIDE="$KSU_VERSION_OVERRIDE"
+)
+
+step "defconfig ($DEFCONFIG) + KernelSU/localversion config"
+( cd "$KSRC" && make "${MAKE_ARGS[@]}" "$DEFCONFIG" )
+# KSU defaults to y in its Kconfig, but KSU_MANUAL_HOOK defaults to
+# y only when KPROBES is off; set both explicitly for determinism.
+"$KSRC/scripts/config" --file "$KSRC/.config" \
+  --enable KSU \
+  --enable KSU_MANUAL_HOOK \
+  --set-str LOCALVERSION "-perf"
+( cd "$KSRC" && make "${MAKE_ARGS[@]}" olddefconfig )
+
+step "verify .config"
+for sym in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y \
+           CONFIG_BLK_INLINE_ENCRYPTION=y \
+           CONFIG_SCSI_UFS_CRYPTO=y CONFIG_SCSI_UFS_CRYPTO_QTI=y \
+           'CONFIG_LOCALVERSION="-perf"'; do
+  if ! grep -qx "$sym" "$KSRC/.config"; then
+    echo "ERROR: expected '$sym' in .config" >&2
+    exit 1
+  fi
+done
+echo ".config checks passed"
+
+step "build Image"
+( cd "$KSRC" && make "${MAKE_ARGS[@]}" -j"$(nproc --all)" Image )
+
+cp "$KSRC/arch/arm64/boot/Image" "$OUT/Image"
+cp "$KSRC/.config" "$OUT/.config"
+( cd "$KSRC" && make "${MAKE_ARGS[@]}" -s kernelrelease ) > "$OUT/utsrelease.txt"
+cat "$OUT/utsrelease.txt"
+if [ "$(cat "$OUT/utsrelease.txt")" != "$UTSRELEASE_WANT" ]; then
+  echo "ERROR: utsrelease is not $UTSRELEASE_WANT" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------- package
+step "package AnyKernel3 zip"
+AK3_STAGE="$WORK/ak3-stage"
+rm -rf "$AK3_STAGE"
+mkdir -p "$AK3_STAGE"
+tar -xzf "$WORK/ak3.tar.gz" -C "$AK3_STAGE" --strip-components=1
+cp "$ROOT/ak3/anykernel.sh" "$AK3_STAGE/anykernel.sh"
+cp "$OUT/Image" "$AK3_STAGE/Image"
+( cd "$AK3_STAGE" && zip -r -q "$OUT/gauguin-ksunext-ak3.zip" . )
+ls -lh "$OUT/gauguin-ksunext-ak3.zip"
+
+( cd "$OUT" && sha256sum Image gauguin-ksunext-ak3.zip .config > SHA256SUMS )
+ls -lh "$OUT"
+step "done"
