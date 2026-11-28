@@ -22,9 +22,10 @@
 #      kernel/reboot.c. KSU Kconfig symbols are enabled below via
 #      scripts/config, not by patching the defconfig.
 #   5. patches/0003-techpack-include-paths.patch
-#      The cam_req_mgr and display pll Makefiles omit their own
-#      directories from ccflags, so their trace headers cannot find
-#      sibling headers; this patch adds the missing -I line to each.
+#      Many techpack camera/display Makefiles omit their own directory
+#      from ccflags, so a header included from a sibling directory
+#      cannot find its own-dir headers (e.g. cam_sensor_i2c.h asking
+#      for cam_cci_dev.h); this patch adds the missing -I line to each.
 #
 # Defconfig choice: vendor/lito_defconfig. The device-specific
 # vendor/gauguin_user_defconfig was evaluated and rejected: it leaves
@@ -115,7 +116,7 @@ cp -a "$KSUSRC/uapi" "$KSRC/drivers/kernelsu/include/uapi"
 step "apply patches/0002 (KernelSU manual-hook integration)"
 ( cd "$KSRC" && patch -p1 < "$ROOT/patches/0002-ksunext-integration.patch" )
 
-step "apply patches/0003 (techpack include paths: cam_req_mgr, display pll)"
+step "apply patches/0003 (techpack include paths: own-dir -I for camera/display Makefiles)"
 ( cd "$KSRC" && patch -p1 < "$ROOT/patches/0003-techpack-include-paths.patch" )
 
 # An empty .scmversion makes scripts/setlocalversion report no SCM
