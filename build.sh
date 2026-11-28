@@ -155,6 +155,33 @@ done
 export PATH="$TOOLBIN:$PATH"
 clang --version | head -2
 
+# ---------------------------------------------------------- gcc tc shim
+step "prepare GNU cross-toolchain shim for clang"
+# This tree's top Makefile has two clang blocks that between them pass
+# -no-integrated-as unconditionally, plus --gcc-toolchain values derived
+# from `which aarch64-linux-gnu-elfedit` and from `which $(LD)` -- the
+# latter resolves to ld.lld, i.e. the clang tree itself, which contains
+# no GNU assembler. Clang then cannot find aarch64-linux-gnu-as and
+# falls back to the host /usr/bin/as, which rejects the -EL flag and
+# kills the build at scripts/mod/empty.o. Give clang a classic GCC
+# toolchain root holding the apt cross tools under both layouts it
+# searches (<root>/bin/<triple>-as and <root>/<triple>/bin/as), and pin
+# both make variables on the command line, which overrides the
+# Makefile's own := derivations.
+GCCTC="$WORK/gcctc"
+mkdir -p "$GCCTC/bin" "$GCCTC/aarch64-linux-gnu/bin"
+for t in as ld ar nm objcopy objdump strip readelf elfedit ranlib; do
+  src="$(command -v "aarch64-linux-gnu-$t" || true)"
+  if [ -n "$src" ]; then
+    ln -sf "$src" "$GCCTC/bin/aarch64-linux-gnu-$t"
+    ln -sf "$src" "$GCCTC/aarch64-linux-gnu/bin/$t"
+  fi
+done
+if [ ! -e "$GCCTC/aarch64-linux-gnu/bin/as" ]; then
+  echo "ERROR: aarch64-linux-gnu-as not found (gcc-aarch64-linux-gnu missing?)" >&2
+  exit 1
+fi
+
 # ------------------------------------------------------------------ build
 # HOSTCFLAGS is appended to KBUILD_HOSTCFLAGS by the top Makefile;
 # -fcommon works around the duplicate yylloc definition in this
@@ -171,6 +198,8 @@ MAKE_ARGS=(
   CLANG_TRIPLE=aarch64-linux-gnu-
   CROSS_COMPILE=aarch64-linux-gnu-
   CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+  GCC_TOOLCHAIN="$GCCTC"
+  GCC_TOOLCHAIN_DIR="$GCCTC/bin"
   LD=ld.lld
   AR=llvm-ar
   NM=llvm-nm
