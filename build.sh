@@ -37,12 +37,12 @@
 #      the static do_umount()) + its declaration: 4.19 has none,
 #      but KernelSU-Next's kernel_umount feature calls it, failing
 #      the final vmlinux link with "undefined symbol: path_umount".
-#      CONFIG_MODVERSIONS is disabled below: it generates __crc_
-#      symbols in ___kcrctab, which ld.lld rejects at the final
-#      vmlinux link with "relocation R_AARCH64_ABS32 cannot be
-#      used against symbol __crc_gsi_write_channel_scratch". No
-#      modules are built or shipped (Image only), so symbol
-#      versioning is dead weight.
+#      NOTE (red line): CONFIG_MODVERSIONS must stay enabled. AK3
+#      only replaces the kernel Image; the stock vendor modules
+#      load against it, and disabling MODVERSIONS changes vermagic
+#      (drops "modversions"), so those modules would refuse to
+#      load. The __crc_gsi_write_channel_scratch link error must
+#      be fixed per-symbol, never by turning MODVERSIONS off.
 #
 # Defconfig choice: vendor/lito_defconfig. The device-specific
 # vendor/gauguin_user_defconfig was evaluated and rejected: it leaves
@@ -244,15 +244,11 @@ step "defconfig ($DEFCONFIG) + KernelSU/localversion config"
 ( cd "$KSRC" && make "${MAKE_ARGS[@]}" "$DEFCONFIG" )
 # KSU defaults to y in its Kconfig, but KSU_MANUAL_HOOK defaults to
 # y only when KPROBES is off; set both explicitly for determinism.
-# MODVERSIONS is disabled: it generates __crc_ symbols in
-# ___kcrctab, which ld.lld rejects at the final vmlinux link with
-# "relocation R_AARCH64_ABS32 cannot be used against symbol
-# __crc_gsi_write_channel_scratch". No modules are built or shipped
-# (Image only), so symbol versioning is dead weight.
+# MODVERSIONS stays on (see header note): the stock vendor modules
+# load against this Image and need matching vermagic.
 "$KSRC/scripts/config" --file "$KSRC/.config" \
   --enable KSU \
   --enable KSU_MANUAL_HOOK \
-  --disable MODVERSIONS \
   --set-str LOCALVERSION "-perf"
 ( cd "$KSRC" && make "${MAKE_ARGS[@]}" olddefconfig )
 
@@ -260,7 +256,6 @@ step "verify .config"
 for sym in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y \
            CONFIG_BLK_INLINE_ENCRYPTION=y \
            CONFIG_SCSI_UFS_CRYPTO=y CONFIG_SCSI_UFS_CRYPTO_QTI=y \
-           '# CONFIG_MODVERSIONS is not set' \
            'CONFIG_LOCALVERSION="-perf"'; do
   if ! grep -qx "$sym" "$KSRC/.config"; then
     echo "ERROR: expected '$sym' in .config" >&2
