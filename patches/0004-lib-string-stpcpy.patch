@@ -1,0 +1,46 @@
+diff --git a/include/linux/string.h b/include/linux/string.h
+--- a/include/linux/string.h
++++ b/include/linux/string.h
+@@ -22,6 +22,9 @@ extern void *memdup_user_nul(const void __user *, size_t);
+ #ifndef __HAVE_ARCH_STRCPY
+ extern char * strcpy(char *,const char *);
+ #endif
++#ifndef __HAVE_ARCH_STPCPY
++extern char * stpcpy(char *,const char *);
++#endif
+ #ifndef __HAVE_ARCH_STRNCPY
+ extern char * strncpy(char *,const char *, __kernel_size_t);
+ #endif
+diff --git a/lib/string.c b/lib/string.c
+--- a/lib/string.c
++++ b/lib/string.c
+@@ -96,4 +96,28 @@ char *strcpy(char *dest, const char *src)
+ }
+ EXPORT_SYMBOL(strcpy);
+ #endif
+ 
++#ifndef __HAVE_ARCH_STPCPY
++/**
++ * stpcpy - Copy a %NUL terminated string
++ * @dest: Where to copy the string to
++ * @src: Where to copy the string from
++ *
++ * Like strcpy(), but returns a pointer to the terminating %NUL
++ * byte of @dest instead of to its start, so the result can be
++ * used to append further text. Clang optimises sprintf(p, "%s", s)
++ * and strcpy() calls whose return value is used into stpcpy(),
++ * so the kernel must provide it (4.19 lib/string.c does not).
++ * Self-contained loop: it must not call strcpy(), or the compiler
++ * could turn that call back into stpcpy() and recurse.
++ */
++#undef stpcpy
++char *stpcpy(char *dest, const char *src)
++{
++	while ((*dest++ = *src++) != '\0')
++		/* nothing */;
++	return dest - 1;
++}
++EXPORT_SYMBOL(stpcpy);
++#endif
++
+ #ifndef __HAVE_ARCH_STRNCPY

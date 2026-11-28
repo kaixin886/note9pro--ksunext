@@ -1,0 +1,38 @@
+diff --git a/fs/namespace.c b/fs/namespace.c
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -1581,7 +1581,26 @@ out:
+ 	unlock_mount_hash();
+ 	namespace_unlock();
+ 	return retval;
+ }
+ 
++/*
++ * path_umount - unmount the mount described by a struct path
++ * @path: path of the mount to unmount
++ * @flags: umount flags (MNT_FORCE, MNT_DETACH, MNT_EXPIRE)
++ *
++ * Backport of the 5.9 helper: 4.19 has no path_umount(), and
++ * KernelSU-Next's kernel_umount feature calls it, which fails
++ * the final vmlinux link with "undefined symbol: path_umount".
++ * Thin wrapper over the static do_umount(), identical to upstream.
++ */
++int path_umount(struct path *path, int flags)
++{
++	struct mount *mnt = real_mount(path->mnt);
++
++	return do_umount(mnt, flags);
++}
++EXPORT_SYMBOL(path_umount);
++
+ /*
+  * __detach_mounts - lazily unmount all mounts on the specified dentry
+diff --git a/include/linux/fs.h b/include/linux/fs.h
+--- a/include/linux/fs.h
++++ b/include/linux/fs.h
+@@ -2284,4 +2284,5 @@ extern struct vfsmount *kern_mount_data(struct file_system_type *, void *data);
+ extern int may_umount_tree(struct vfsmount *);
+ extern int may_umount(struct vfsmount *);
++extern int path_umount(struct path *path, int flags);
+ extern long do_mount(const char *, const char __user *,
+ 		     const char *, unsigned long, void *);

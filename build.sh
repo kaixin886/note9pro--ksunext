@@ -26,6 +26,23 @@
 #      from ccflags, so a header included from a sibling directory
 #      cannot find its own-dir headers (e.g. cam_sensor_i2c.h asking
 #      for cam_cci_dev.h); this patch adds the missing -I line to each.
+#   6. patches/0004-lib-string-stpcpy.patch
+#      4.19 lib/string.c has no stpcpy(), but Clang optimises
+#      sprintf(p, "%s", s) / strcpy() calls whose return value is
+#      used into stpcpy() (drivers/tty/tty_io.c tty_line_name);
+#      the final link then fails with "undefined symbol: stpcpy".
+#      This patch provides stpcpy() + its declaration.
+#   7. patches/0005-path-umount-backport.patch
+#      Backports the 5.9 path_umount() helper (thin wrapper over
+#      the static do_umount()) + its declaration: 4.19 has none,
+#      but KernelSU-Next's kernel_umount feature calls it, failing
+#      the final vmlinux link with "undefined symbol: path_umount".
+#      CONFIG_MODVERSIONS is disabled below: it generates __crc_
+#      symbols in ___kcrctab, which ld.lld rejects at the final
+#      vmlinux link with "relocation R_AARCH64_ABS32 cannot be
+#      used against symbol __crc_gsi_write_channel_scratch". No
+#      modules are built or shipped (Image only), so symbol
+#      versioning is dead weight.
 #
 # Defconfig choice: vendor/lito_defconfig. The device-specific
 # vendor/gauguin_user_defconfig was evaluated and rejected: it leaves
@@ -118,6 +135,12 @@ step "apply patches/0002 (KernelSU manual-hook integration)"
 
 step "apply patches/0003 (techpack include paths: own-dir -I for camera/display Makefiles)"
 ( cd "$KSRC" && patch -p1 < "$ROOT/patches/0003-techpack-include-paths.patch" )
+
+step "apply patches/0004 (lib/string: provide stpcpy for Clang)"
+( cd "$KSRC" && patch -p1 < "$ROOT/patches/0004-lib-string-stpcpy.patch" )
+
+step "apply patches/0005 (backport path_umount for KernelSU kernel_umount)"
+( cd "$KSRC" && patch -p1 < "$ROOT/patches/0005-path-umount-backport.patch" )
 
 # An empty .scmversion makes scripts/setlocalversion report no SCM
 # version at all, keeping the release string exactly
@@ -221,9 +244,15 @@ step "defconfig ($DEFCONFIG) + KernelSU/localversion config"
 ( cd "$KSRC" && make "${MAKE_ARGS[@]}" "$DEFCONFIG" )
 # KSU defaults to y in its Kconfig, but KSU_MANUAL_HOOK defaults to
 # y only when KPROBES is off; set both explicitly for determinism.
+# MODVERSIONS is disabled: it generates __crc_ symbols in
+# ___kcrctab, which ld.lld rejects at the final vmlinux link with
+# "relocation R_AARCH64_ABS32 cannot be used against symbol
+# __crc_gsi_write_channel_scratch". No modules are built or shipped
+# (Image only), so symbol versioning is dead weight.
 "$KSRC/scripts/config" --file "$KSRC/.config" \
   --enable KSU \
   --enable KSU_MANUAL_HOOK \
+  --disable MODVERSIONS \
   --set-str LOCALVERSION "-perf"
 ( cd "$KSRC" && make "${MAKE_ARGS[@]}" olddefconfig )
 
@@ -231,6 +260,7 @@ step "verify .config"
 for sym in CONFIG_KSU=y CONFIG_KSU_MANUAL_HOOK=y \
            CONFIG_BLK_INLINE_ENCRYPTION=y \
            CONFIG_SCSI_UFS_CRYPTO=y CONFIG_SCSI_UFS_CRYPTO_QTI=y \
+           '# CONFIG_MODVERSIONS is not set' \
            'CONFIG_LOCALVERSION="-perf"'; do
   if ! grep -qx "$sym" "$KSRC/.config"; then
     echo "ERROR: expected '$sym' in .config" >&2
