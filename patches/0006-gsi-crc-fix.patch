@@ -1,0 +1,121 @@
+From: gauguin-ksunext-ci
+Subject: [PATCH] msm: gsi: avoid returning union gsi_channel_scratch by value
+
+genksyms silently drops the CRC for gsi_write_channel_scratch:
+its prototype takes union __packed gsi_channel_scratch by value,
+and the static helper __gsi_update_mhi_channel_scratch() in the
+same TU returns that same union by value. When genksyms parses a
+function definition whose return type is the union, the union's
+recorded expansion is clobbered to UNKNOWN (scripts/genksyms
+symtypes dump shows "u#gsi_channel_scratch ... { UNKNOWN }"),
+so the later EXPORT_SYMBOL(gsi_write_channel_scratch) cannot
+expand its by-value parameter and emits no __crc_ at all.
+modpost then warns "version generation failed", and ld.lld
+fails the vmlinux link on the ABS32 relocation against the
+undefined weak __crc_gsi_write_channel_scratch.
+
+Bisected with the real preprocessed TU: adding only the
+__gsi_update_mhi_channel_scratch definition kills the CRC,
+changing only its return type to void restores it.
+
+Fix: make the helper write through an out-pointer instead of
+returning the union by value. The helper is static with a
+single call site in this file, so there is no ABI change and
+no exported signature changes; the caller's behaviour is
+identical (it assigned the returned union to ctx->scratch
+under ctx->mlock, and now passes &ctx->scratch directly).
+---
+--- a/drivers/platform/msm/gsi/gsi.c
++++ b/drivers/platform/msm/gsi/gsi.c
+@@ -2663,63 +2663,60 @@
+ 			gsi_ctx->per.ee));
+ }
+ 
+-static union __packed gsi_channel_scratch __gsi_update_mhi_channel_scratch(
+-	unsigned long chan_hdl, struct __packed gsi_mhi_channel_scratch mscr)
++static void __gsi_update_mhi_channel_scratch(unsigned long chan_hdl,
++		struct __packed gsi_mhi_channel_scratch mscr,
++		union __packed gsi_channel_scratch *scr)
+ {
+-	union __packed gsi_channel_scratch scr;
+-
+ 	/* below sequence is not atomic. assumption is sequencer specific fields
+ 	 * will remain unchanged across this sequence
+ 	 */
+ 
+ 	/* READ */
+-	scr.data.word1 = gsi_readl(gsi_ctx->base +
++	scr->data.word1 = gsi_readl(gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_0_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+-	scr.data.word2 = gsi_readl(gsi_ctx->base +
++	scr->data.word2 = gsi_readl(gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_1_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+-	scr.data.word3 = gsi_readl(gsi_ctx->base +
++	scr->data.word3 = gsi_readl(gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_2_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+-	scr.data.word4 = gsi_readl(gsi_ctx->base +
++	scr->data.word4 = gsi_readl(gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_3_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+ 	/* UPDATE */
+-	scr.mhi.mhi_host_wp_addr = mscr.mhi_host_wp_addr;
+-	scr.mhi.assert_bit40 = mscr.assert_bit40;
+-	scr.mhi.polling_configuration = mscr.polling_configuration;
+-	scr.mhi.burst_mode_enabled = mscr.burst_mode_enabled;
+-	scr.mhi.polling_mode = mscr.polling_mode;
+-	scr.mhi.oob_mod_threshold = mscr.oob_mod_threshold;
++	scr->mhi.mhi_host_wp_addr = mscr.mhi_host_wp_addr;
++	scr->mhi.assert_bit40 = mscr.assert_bit40;
++	scr->mhi.polling_configuration = mscr.polling_configuration;
++	scr->mhi.burst_mode_enabled = mscr.burst_mode_enabled;
++	scr->mhi.polling_mode = mscr.polling_mode;
++	scr->mhi.oob_mod_threshold = mscr.oob_mod_threshold;
+ 
+ 	if (gsi_ctx->per.ver < GSI_VER_2_5) {
+-		scr.mhi.max_outstanding_tre = mscr.max_outstanding_tre;
+-		scr.mhi.outstanding_threshold = mscr.outstanding_threshold;
++		scr->mhi.max_outstanding_tre = mscr.max_outstanding_tre;
++		scr->mhi.outstanding_threshold = mscr.outstanding_threshold;
+ 	}
+ 
+ 	/* WRITE */
+-	gsi_writel(scr.data.word1, gsi_ctx->base +
++	gsi_writel(scr->data.word1, gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_0_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+-	gsi_writel(scr.data.word2, gsi_ctx->base +
++	gsi_writel(scr->data.word2, gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_1_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+-	gsi_writel(scr.data.word3, gsi_ctx->base +
++	gsi_writel(scr->data.word3, gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_2_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+ 
+-	gsi_writel(scr.data.word4, gsi_ctx->base +
++	gsi_writel(scr->data.word4, gsi_ctx->base +
+ 		GSI_EE_n_GSI_CH_k_SCRATCH_3_OFFS(chan_hdl,
+ 			gsi_ctx->per.ee));
+-
+-	return scr;
+ }
+ 
+ int gsi_write_channel_scratch(unsigned long chan_hdl,
+@@ -2813,7 +2810,7 @@
+ 	ctx = &gsi_ctx->chan[chan_hdl];
+ 
+ 	mutex_lock(&ctx->mlock);
+-	ctx->scratch = __gsi_update_mhi_channel_scratch(chan_hdl, mscr);
++	__gsi_update_mhi_channel_scratch(chan_hdl, mscr, &ctx->scratch);
+ 	mutex_unlock(&ctx->mlock);
+ 
+ 	return GSI_STATUS_SUCCESS;

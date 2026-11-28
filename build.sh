@@ -37,6 +37,20 @@
 #      the static do_umount()) + its declaration: 4.19 has none,
 #      but KernelSU-Next's kernel_umount feature calls it, failing
 #      the final vmlinux link with "undefined symbol: path_umount".
+#   8. patches/0006-gsi-crc-fix.patch
+#      genksyms silently drops the CRC for gsi_write_channel_scratch
+#      (its prototype takes union __packed gsi_channel_scratch by
+#      value, and the static helper __gsi_update_mhi_channel_scratch
+#      in the same TU returns that union by value, which clobbers
+#      the union's recorded expansion to UNKNOWN); modpost warns
+#      "version generation failed" and ld.lld then fails the
+#      vmlinux link on the ABS32 relocation against the undefined
+#      weak __crc_gsi_write_channel_scratch. Fix: the helper writes
+#      through an out-pointer instead of returning the union by
+#      value (static, single call site, no ABI change; the exported
+#      signatures are untouched, and the CRC now computes as
+#      0x477d71bc, the same value genksyms gives the type in
+#      isolation). Verified on the real preprocessed TU: 46/46 CRCs.
 #      NOTE (red line): CONFIG_MODVERSIONS must stay enabled. AK3
 #      only replaces the kernel Image; the stock vendor modules
 #      load against it, and disabling MODVERSIONS changes vermagic
@@ -141,6 +155,9 @@ step "apply patches/0004 (lib/string: provide stpcpy for Clang)"
 
 step "apply patches/0005 (backport path_umount for KernelSU kernel_umount)"
 ( cd "$KSRC" && patch -p1 < "$ROOT/patches/0005-path-umount-backport.patch" )
+
+step "apply patches/0006 (msm gsi: fix missing __crc_gsi_write_channel_scratch)"
+( cd "$KSRC" && patch -p1 < "$ROOT/patches/0006-gsi-crc-fix.patch" )
 
 # An empty .scmversion makes scripts/setlocalversion report no SCM
 # version at all, keeping the release string exactly
