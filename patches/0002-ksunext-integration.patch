@@ -173,3 +173,18 @@ index 236461c87..4e73d0d00 100755
  	/* We only trust the superuser with rebooting the system. */
  	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
  		return -EPERM;
+diff --git a/drivers/kernelsu/compat/kernel_compat.h b/drivers/kernelsu/compat/kernel_compat.h
+--- a/drivers/kernelsu/compat/kernel_compat.h
++++ b/drivers/kernelsu/compat/kernel_compat.h
+@@ -97,7 +97,10 @@
+ // https://elixir.bootlin.com/linux/v4.14.222/source/lib/string.c#L282
+ static inline ssize_t __strscpy_pad(char *dest, const char *src, size_t count)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 222)
++/* gauguin: this tree (4.19.113) has strscpy but no strscpy_pad in
++ * include/linux/string.h; the native helper exists only since 5.1,
++ * so take the strscpy+memset fallback below on this tree. */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
+     return strscpy_pad(dest, src, count);
+ #elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+     ssize_t res = strscpy(dest, src, count);
