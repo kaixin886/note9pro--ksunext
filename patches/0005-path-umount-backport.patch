@@ -1,10 +1,7 @@
 diff --git a/fs/namespace.c b/fs/namespace.c
 --- a/fs/namespace.c
 +++ b/fs/namespace.c
-@@ -1581,7 +1581,26 @@ out:
- 	unlock_mount_hash();
- 	namespace_unlock();
- 	return retval;
+@@ -1585,6 +1585,24 @@
  }
  
 +/*
@@ -27,6 +24,8 @@ diff --git a/fs/namespace.c b/fs/namespace.c
 +
  /*
   * __detach_mounts - lazily unmount all mounts on the specified dentry
+  *
+  * During unlink, rmdir, and d_drop it is possible to loose the path
 diff --git a/include/linux/fs.h b/include/linux/fs.h
 --- a/include/linux/fs.h
 +++ b/include/linux/fs.h

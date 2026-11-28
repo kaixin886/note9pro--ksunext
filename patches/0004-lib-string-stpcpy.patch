@@ -14,9 +14,7 @@ diff --git a/include/linux/string.h b/include/linux/string.h
 diff --git a/lib/string.c b/lib/string.c
 --- a/lib/string.c
 +++ b/lib/string.c
-@@ -96,4 +96,28 @@ char *strcpy(char *dest, const char *src)
- }
- EXPORT_SYMBOL(strcpy);
+@@ -97,3 +97,27 @@ char *strcpy(char *dest, const char *src)
  #endif
  
 +#ifndef __HAVE_ARCH_STPCPY
